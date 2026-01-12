@@ -1,0 +1,7 @@
+requests
+pdf2image
+pillow
+mineru
+# To enable MLX support on Apple Silicon, ensure you install:
+# pip install mineru-vl-utils
+# And likely: pip install "mineru-vl-utils[mlx]" or similar if available, or just mineru-vl-utils
