@@ -4,7 +4,9 @@ import logging
 import requests
 import json
 import tempfile
+import base64
 from dotenv import load_dotenv
+from mistralai import Mistral
 
 # Configure logging
 logging.basicConfig(
@@ -38,6 +40,9 @@ try:
 except ValueError:
     logger.error("TRIGGER_TAG_ID must be an integer.")
     sys.exit(1)
+
+# Initialize Mistral Client
+mistral_client = Mistral(api_key=MISTRAL_API_KEY)
 
 
 def get_headers():
@@ -100,53 +105,53 @@ def download_document(download_url):
         return None
 
 
-def perform_mistral_ocr(file_path):
-    """Send file to Mistral OCR API and extract text."""
-    url = "https://api.mistral.ai/v1/ocr"
-    headers = {
-        "Authorization": f"Bearer {MISTRAL_API_KEY}"
-    }
-
-    logger.info("Sending file to Mistral OCR...")
+def encode_file_to_base64(file_path):
+    """Helper to encode file to base64."""
     try:
-        with open(file_path, 'rb') as f:
-            files = {
-                'file': f
-            }
-            data = {
-                'model': 'mistral-ocr-latest'
-            }
-            # Timeout set to 120 seconds as OCR can be slow
-            response = requests.post(url, headers=headers, files=files, data=data, timeout=120)
+        with open(file_path, "rb") as f:
+            return base64.b64encode(f.read()).decode('utf-8')
+    except Exception as e:
+        logger.error(f"Error encoding file: {e}")
+        return None
 
-        if response.status_code != 200:
-            logger.error(f"Mistral API failed: {response.status_code} - {response.text}")
-            return None
 
-        result = response.json()
+def perform_mistral_ocr(file_path):
+    """Send file to Mistral OCR API using SDK and extract text."""
+    logger.info("Encoding file and sending to Mistral OCR...")
+
+    base64_content = encode_file_to_base64(file_path)
+    if not base64_content:
+        return None
+
+    try:
+        ocr_response = mistral_client.ocr.process(
+            model="mistral-ocr-latest",
+            document={
+                "type": "document_url",
+                "document_url": f"data:application/pdf;base64,{base64_content}"
+            },
+            include_image_base64=False
+        )
 
         # Extract text/markdown from response
-        # Structure depends on Mistral OCR response.
-        # Assuming typical response structure where pages have markdown or text.
-        # Based on documentation/examples (hypothetical if no specific docs provided,
-        # but prompt says "Extract the raw text or markdown from the JSON response pages")
+        # The SDK returns an object. We need to traverse it.
+        # Structure based on SDK usage usually involves pages object
 
         full_text = ""
-        if 'pages' in result:
-            for page in result['pages']:
-                # Prefer markdown, fallback to text if available?
-                # Prompt says "Extract Markdown/Text"
-                # Let's check for markdown first
-                content = page.get('markdown', page.get('text', ''))
+        if hasattr(ocr_response, 'pages'):
+            for page in ocr_response.pages:
+                # SDK objects are typically accessed via dot notation
+                # e.g., page.markdown
+                content = getattr(page, 'markdown', '')
+                if not content:
+                     # Fallback if property is missing or empty, though markdown is expected
+                     content = getattr(page, 'text', '')
                 full_text += content + "\n\n"
 
         return full_text.strip()
 
-    except requests.exceptions.RequestException as e:
-        logger.error(f"Error connecting to Mistral: {e}")
-        return None
     except Exception as e:
-        logger.error(f"Error processing Mistral response: {e}")
+        logger.error(f"Error processing Mistral OCR: {e}")
         return None
 
 
