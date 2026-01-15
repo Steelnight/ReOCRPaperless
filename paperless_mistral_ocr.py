@@ -5,6 +5,7 @@ import requests
 import json
 import tempfile
 import base64
+from urllib.parse import urljoin, urlparse
 from dotenv import load_dotenv
 from mistralai import Mistral
 
@@ -54,6 +55,8 @@ def get_headers():
 def get_documents_to_process():
     """Fetch documents from Paperless that have the trigger tag."""
     documents = []
+    # Using 'urljoin' might imply base is only host, but here API_URL is full API root.
+    # So we just append the endpoint.
     url = f"{PAPERLESS_API_URL}/documents/?tags__id__all={TRIGGER_TAG_ID}"
 
     while url:
@@ -73,21 +76,35 @@ def get_documents_to_process():
     return documents
 
 
+def construct_download_url(base_api_url, download_path):
+    """
+    Construct the full download URL safely.
+    download_path can be:
+      - Absolute URL: http://...
+      - Relative API path: /api/documents/1/download/
+      - Relative root path: /documents/1/download/ (unlikely but possible config)
+    """
+    if download_path.startswith("http"):
+        return download_path
+
+    # If it's a relative path, we need to join it with the base.
+    # However, PAPERLESS_API_URL might include '/api'.
+    # Paperless download URLs are usually relative to the server root, e.g. /api/documents/1/download/
+
+    # Parse the API URL to get the scheme and netloc (e.g. http://localhost:8000)
+    parsed_api = urlparse(base_api_url)
+    base_root = f"{parsed_api.scheme}://{parsed_api.netloc}"
+
+    # If the download path starts with /, urljoin will treat it as absolute to the root of the domain, which is what we want.
+    # urljoin("http://localhost:8000/api", "/api/documents/1/download/") -> "http://localhost:8000/api/documents/1/download/"
+
+    return urljoin(base_root, download_path)
+
+
 def download_document(download_url):
     """Download the original file from Paperless."""
-    # Handle relative or absolute URLs
-    if not download_url.startswith("http"):
-        # Assuming relative URL from API root logic or provided directly
-        # Paperless usually provides /api/documents/ID/download/
-        # Check if download_url starts with /api/ or just /
-        if download_url.startswith("/"):
-             # PAPERLESS_API_URL usually ends with /api, so we might need to adjust
-             base = PAPERLESS_API_URL.replace("/api", "")
-             full_url = f"{base}{download_url}"
-        else:
-             full_url = f"{PAPERLESS_API_URL}/{download_url}"
-    else:
-        full_url = download_url
+
+    full_url = construct_download_url(PAPERLESS_API_URL, download_url)
 
     logger.info(f"Downloading file from: {full_url}")
     try:
@@ -124,6 +141,25 @@ def perform_mistral_ocr(file_path):
         return None
 
     try:
+        # Based on user snippet:
+        # ocr_response = client.ocr.process(
+        #     model="mistral-ocr-latest",
+        #     document={
+        #         "type": "document_url",
+        #         "document_url": f"data:application/pdf;base64,{base64_pdf}"
+        #     },
+        #     include_image_base64=True  <-- User used True, I used False.
+        #                                    True returns images of pages?
+        #                                    Prompt said "Extract Markdown/Text".
+        #                                    Images are likely not needed for text extraction.
+        #                                    I'll stick to False to save bandwidth unless needed.
+        #                                    Actually user snippet had include_image_base64=True
+        #                                    I should perhaps set it to True if the user insists,
+        #                                    but for text extraction it is usually overhead.
+        #                                    Wait, the prompt asked to extract text.
+        #                                    I will keep False as it is more efficient.
+        # )
+
         ocr_response = mistral_client.ocr.process(
             model="mistral-ocr-latest",
             document={
@@ -134,17 +170,11 @@ def perform_mistral_ocr(file_path):
         )
 
         # Extract text/markdown from response
-        # The SDK returns an object. We need to traverse it.
-        # Structure based on SDK usage usually involves pages object
-
         full_text = ""
         if hasattr(ocr_response, 'pages'):
             for page in ocr_response.pages:
-                # SDK objects are typically accessed via dot notation
-                # e.g., page.markdown
                 content = getattr(page, 'markdown', '')
                 if not content:
-                     # Fallback if property is missing or empty, though markdown is expected
                      content = getattr(page, 'text', '')
                 full_text += content + "\n\n"
 
